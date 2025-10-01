@@ -78,12 +78,13 @@ namespace SPRDClientCore.Models
         CaliDiagnostic,
         DlDiagnostic
     }
-    public enum SlotToSetActive : byte
+    public enum ActiveSlot : byte
     {
         SlotA,
-        SlotB
+        SlotB,
+        NotUsingVAB
     }
-    public static class ActiveSlot
+    public static class ActiveSlotPayloads
     {
         public readonly static byte[] PayloadOfSlotA = new byte[]
           {

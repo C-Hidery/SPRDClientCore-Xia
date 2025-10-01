@@ -1,4 +1,6 @@
-﻿using System.Buffers.Binary;
+﻿using SPRDClientCore.Utils.SprdBspOperator;
+using System.Buffers.Binary;
+using System.ComponentModel.Design;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -45,6 +47,8 @@ namespace SPRDClientCore.Utils
         }
         public void ResetToCustomMode(CustomModesToReset mode)
         {
+            var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
+            Log = null; UpdatePercentage = null; UpdateStatus = null;
             if (!CheckPartitionExist("misc")) return;
             using (MemoryStream ms = new MemoryStream())
             {
@@ -60,16 +64,75 @@ namespace SPRDClientCore.Utils
                 ms.SetLength(0x800);
                 WritePartition("misc", ms.ToArray(), 0);
             }
+            Log = t; UpdatePercentage = t1; UpdateStatus = t2;
         }
-        public void SetActiveSlot(SlotToSetActive slot)
+        public void SetActiveSlot(ActiveSlot slot)
         {
+            var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
+            Log = null; UpdatePercentage = null; UpdateStatus = null;
             if (!CheckPartitionExist("misc")) return;
             WritePartition("misc", slot switch
             {
-                SlotToSetActive.SlotA => PayloadOfSlotA,
-                SlotToSetActive.SlotB => PayloadOfSlotB,
+                ActiveSlot.SlotA => PayloadOfSlotA,
+                ActiveSlot.SlotB => PayloadOfSlotB,
                 _ => throw new ArgumentOutOfRangeException(slot.ToString(), "未知的分区槽")
             }, 0x800);
+            Log = t; UpdatePercentage = t1; UpdateStatus = t2;
+        }
+        public ActiveSlot GetActiveSlot()
+        {
+            var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
+            Log = null; UpdatePercentage = null; UpdateStatus = null;
+            if (!CheckPartitionExist("uboot_b")) return ActiveSlot.NotUsingVAB;
+            byte[] buffer = new byte[32];
+            using MemoryStream ms = new(buffer);
+            ReadPartitionCustomize(ms, "misc", 32, 0x800);
+            Log = t; UpdatePercentage = t1; UpdateStatus = t2;
+            return (buffer[12] is 0 or 0x6f) ? ActiveSlot.SlotA : ActiveSlot.SlotB;
+        }
+        public async Task DisableAvbAsync(CancellationToken token)
+        {
+            var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
+            Log = null; UpdatePercentage = null; UpdateStatus = null;
+            if (!CheckPartitionExist("vbmeta"))
+            {
+                Log?.Invoke("设备未使用AVB"); return;
+            }
+            var slot = GetActiveSlot();
+            string trustosName = slot switch
+            {
+                ActiveSlot.SlotA => "trustos_a",
+                ActiveSlot.SlotB => "trustos_b",
+                _ => "trustos"
+            };
+            string smlName = slot switch
+            {
+                ActiveSlot.SlotA => "sml_a",
+                ActiveSlot.SlotB => "sml_b",
+                _ => "sml"
+            };
+            t?.Invoke($"设备当前使用{slot}；目标分区: {trustosName}, {smlName}");
+            if (CheckPartitionExist(trustosName) && CheckPartitionExist(smlName))
+            {
+                MemoryStream trustos = new();
+                MemoryStream sml = new();
+                MemoryStream bypass = new();
+                await ReadPartitionCustomizeAsync(trustos, trustosName, GetPartitionSize(trustosName), token);
+                await ReadPartitionCustomizeAsync(sml, smlName, GetPartitionSize(smlName), token);
+                TrustosAvbPatcher patcher = new(trustos);
+                patcher.Log += t;
+                patcher.PatchTrustosAvb();
+                trustos.Position = 0; sml.Position = 0;
+                BspOperator.GetBspBypassedStream(bypass, sml, trustos);
+                t?.Invoke("bsp已绕过");
+                await WritePartitionAsync(trustosName, bypass, token);
+                t?.Invoke("avb已禁用");
+            }
+            else
+            {
+                t?.Invoke($"{trustosName}或{smlName}分区不存在");
+            }
+            Log = t; UpdatePercentage = t1; UpdateStatus = t2;
         }
         public void SetDmVerityStatus(bool status, List<Partition> partitions)
         {
@@ -90,7 +153,7 @@ namespace SPRDClientCore.Utils
             }
             catch (ResponseTimeoutReachedException)
             {
-                if(!isReconnected)
+                if (!isReconnected)
                 {
                     Log?.Invoke("尝试重新连接设备");
                     packet = handler.SendPacketAndReceive(BSL_CMD_CONNECT);
@@ -615,9 +678,9 @@ namespace SPRDClientCore.Utils
                 Log?.Invoke($"开始读取{partName}分区");
                 StartStatusMonitor(500, size, cts.Token);
                 byte[] tempData = new byte[useMode64 ? 12 : 8];
-                for (ulong nowOffset = offset; nowOffset < size;)
+                for (ulong nowOffset = offset; nowOffset < size + offset;)
                 {
-                    uint nowReadSize = (uint)Math.Min(size - nowOffset, PerBlockSize);
+                    uint nowReadSize = (uint)Math.Min(size + offset - nowOffset, PerBlockSize);
                     CreateReadPartitionRequest(tempData, nowReadSize, nowOffset, useMode64);
                     readPacket = handler.SendPacketAndReceive(BSL_CMD_READ_MIDST, tempData);
                     nowBytes += nowReadSize;
@@ -645,8 +708,7 @@ namespace SPRDClientCore.Utils
             bool useMode64 = size >> 32 != 0;
             ushort originBlockSize = PerBlockSize;
             if (partName == "splloader" || partName == "ubipac" ||
-                partName == "uboot" || partName == "sml" ||
-                partName == "trustos")
+                partName == "uboot")
             {
                 PerBlockSize = 0x1000;
             }

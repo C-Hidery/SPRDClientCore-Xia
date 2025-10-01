@@ -3,7 +3,6 @@ using System.Text;
 using System.Threading.Channels;
 
 namespace SPRDClientExample
-    //a
 {
     [SupportedOSPlatform("windows")]
     public class Program
@@ -293,7 +292,9 @@ namespace SPRDClientExample
                 "repartition","rp",
                 "partition_list","pl",
                 "verity",
+                "dis_avb",
                 "set_active","sa",
+                "get_active","ga",
                 "blk_size","bs",
                 "timeout",
                 "unlock_bootloader","ub",
@@ -425,6 +426,9 @@ namespace SPRDClientExample
                                             cts.Token
                                             , offset: args.Count >= 5 ? StringToSize(args[4]) : 0);
                                 break;
+                            case "dis_avb":
+                                await utils.DisableAvbAsync(cts.Token);
+                                break;
                             case "w" or "write_part":
                                 if (status.NowStage != Stages.Fdl2) break;
                                 if (args.Count < 3)
@@ -484,8 +488,8 @@ namespace SPRDClientExample
 
                                     utils.SetActiveSlot(args[1] switch
                                     {
-                                        "a" or "A" => SlotToSetActive.SlotA,
-                                        "b" or "B" => SlotToSetActive.SlotB,
+                                        "a" or "A" => ActiveSlot.SlotA,
+                                        "b" or "B" => ActiveSlot.SlotB,
                                         _ => throw new ArgumentException("未知的槽位"),
                                     });
                                 }
@@ -493,6 +497,9 @@ namespace SPRDClientExample
                                 {
                                     Log(e.Message);
                                 }
+                                break;
+                            case "get_active" or "ga":
+                                Log($"设备使用{utils.GetActiveSlot()}");
                                 break;
                             case "rst" or "reset":
                                 if (args.Count >= 2)
