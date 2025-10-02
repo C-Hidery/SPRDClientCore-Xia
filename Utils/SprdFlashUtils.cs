@@ -83,7 +83,11 @@ namespace SPRDClientCore.Utils
         {
             var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
             Log = null; UpdatePercentage = null; UpdateStatus = null;
-            if (!CheckPartitionExist("uboot_b")) return ActiveSlot.NotUsingVAB;
+            if (!CheckPartitionExist("uboot_b"))
+            {
+                Log = t; UpdatePercentage = t1; UpdateStatus = t2;
+                return ActiveSlot.NotUsingVAB;
+            }
             byte[] buffer = new byte[32];
             using MemoryStream ms = new(buffer);
             ReadPartitionCustomize(ms, "misc", 32, 0x800);
@@ -795,7 +799,7 @@ namespace SPRDClientCore.Utils
                 handler.SendPacketAndReceive(BSL_CMD_READ_END);
                 PerBlockSize = originBlockSize;
                 Log?.Invoke($"耗时{sw.Elapsed.ToString("g")}");
-                Log?.Invoke($"读取{partName}分区结束,大小：{size},偏移量:{offset}");
+                Log?.Invoke($"读取{partName}分区结束,大小：{size / 1024.0 / 1024.0:0.00}mb,偏移量:0x{offset:x}");
             }
 
         }
@@ -832,10 +836,24 @@ namespace SPRDClientCore.Utils
             int end = 20;
             ulong offset = 0;
             bool incrementing = true;
-            var temp = handler.SendPacketAndReceive(BSL_CMD_READ_START, CreateSelectPartitionRequest(partName, 0xffffffff)).Type;
+            var temp = handler.SendPacketAndReceive(BSL_CMD_READ_START, CreateSelectPartitionRequest(partName, 0xffffffff));
             bool nandMode = false;
-            if (temp != BSL_REP_ACK)
+            if (temp.Type != BSL_REP_ACK)
                 nandMode = true;
+            else
+            {
+                uint[] tempData = { 0x200, 0, 0 };
+                byte[] data = new byte[tempData.Length * sizeof(uint)];
+                Buffer.BlockCopy(tempData, 0, data, 0, data.Length);
+                temp = handler.SendPacketAndReceive(BSL_CMD_READ_MIDST, data);
+                using BinaryStream bs = new MemoryStream(temp.Data);
+                if (temp.Data.Length >= 8 && bs.NowPosUint == 0x42544844)
+                {
+                    Log?.Invoke("检测为bsp分区");
+                    bs.Position = 0x30;
+                    return bs.NowPosUint + 0x200 + 0x350;
+                }
+            }
             if (nandMode)
             {
                 handler.SendPacketAndReceive(BSL_CMD_READ_END);
