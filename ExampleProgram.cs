@@ -1,4 +1,5 @@
-﻿using System.Runtime.Versioning;
+﻿using System.ComponentModel.Design;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading.Channels;
 
@@ -65,8 +66,16 @@ namespace SPRDClientExample
                     ce.CancelAction();
                 };
                 await ce.ExecuteAsync(args.ToList());
+                bool hasExecuted = false;
                 while (!status.HasExited)
                 {
+                    if (status.NowStage == Stages.Fdl2 && !hasExecuted)
+                    {
+                        if (util.CheckPartitionExist("user_partition"))
+                            await ce.ExecuteAsync("pl");
+                        await ce.ExecuteAsync("ga");
+                        hasExecuted = true;
+                    }
                     Console.Write($"{status.NowStage} :");
                     string? a = Console.ReadLine();
                     await ce.ExecuteAsync(a ?? "");
@@ -267,6 +276,8 @@ namespace SPRDClientExample
 重新分区：repartition/rp [分区表文件路径]
 设置dm-verity：verity [true/false]
 设置活动槽位：set_active/sa [a/b]
+获取当前活动槽位：get_active/ga
+[实验性功能]关闭AVB验证：dis_avb
 关机: off/poweroff
 开机(至XX模式): rst/reset <fastboot/fb/recovery/rc/factory-reset/fr>
 
@@ -302,8 +313,6 @@ namespace SPRDClientExample
                 "send_packet","sp"
 
             };
-
-
             private static List<string> ParseCommand(string command)
             {
                 var result = new List<string>();
@@ -499,7 +508,7 @@ namespace SPRDClientExample
                                 }
                                 break;
                             case "get_active" or "ga":
-                                Log($"设备使用{utils.GetActiveSlot()}");
+                                Log($"设备使用槽位：{utils.GetActiveSlot()}");
                                 break;
                             case "rst" or "reset":
                                 if (args.Count >= 2)
@@ -535,17 +544,16 @@ namespace SPRDClientExample
                                 status.PartitionList = temp;
                                 break;
                             case "partition_list" or "pl":
-                                if (status.NowStage != Stages.Fdl2 || status.PartitionList == null) break;
+                                if (status.PartitionList == null)
+                                    status.PartitionList = utils.GetPartitionsAndStorageInfo().partitions;
                                 foreach (Partition partition in status.PartitionList)
                                 {
                                     Log(partition.ToString(), ConsoleColor.Yellow);
                                 }
-                                if (args.Count >= 2)
-                                {
-                                    using (FileStream fs = File.Create(args[1]))
-                                        SavePartitionsToXml(status.PartitionList, fs);
-                                    Log($"已保存分区表到 {args[1]}");
-                                }
+                                string fn;
+                                using (FileStream fs = File.Create(fn = args.Count >= 2 ? args[1] : $"partition_{DateTime.Now:yyyy.MM.dd-HH_mm_ss}.xml"))
+                                    SavePartitionsToXml(status.PartitionList, fs);
+                                Log($"已保存分区表到 {fn}");
                                 break;
                             case "verity":
                                 if (status.NowStage != Stages.Fdl2) break;
