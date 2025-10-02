@@ -1,67 +1,85 @@
-﻿using System.Management;
-using System.Runtime.Versioning;
+﻿using System;
+using System.Collections.Generic;
+using WmiLight;
 
-namespace SPRDClientCore.Utils
+public class ComPortMonitor : IDisposable
 {
-    [SupportedOSPlatform("windows")]
-    public class ComPortMonitor
+    private WmiConnection? _connection;
+    private WmiEventSubscription? _subscription;
+    public Action? OnSerialPortDisconnected;
+
+    public ComPortMonitor(string port, Action? onSerialPortDisconnected = null)
     {
-        private ManagementEventWatcher _watcher;
-        public Action? OnSerialPortDisconnected;
+        OnSerialPortDisconnected = onSerialPortDisconnected;
+        string wql = "SELECT * FROM Win32_DeviceChangeEvent WHERE EventType = 3";
 
-        public ComPortMonitor(string port, Action? onSerialPortDisconnected = null)
+        _connection = new WmiConnection(); 
+        _subscription = _connection.CreateEventSubscription(wql, wmiObj =>
         {
-            var query = new WqlEventQuery(
-                "SELECT * FROM Win32_DeviceChangeEvent " +
-                "WHERE EventType = 3" // 3=设备移除
-            );
-            OnSerialPortDisconnected = onSerialPortDisconnected;
-            _watcher = new ManagementEventWatcher(query);
-            _watcher.EventArrived += (sender, e) => CheckPortStatus(port);
-            _watcher.Start();
-        }
-        public void SetDisconnectedAction(Action action)
-        {
-            OnSerialPortDisconnected = action;
-        }
-        private void CheckPortStatus(string targetPort)
-        {
-            string[] availablePorts = GetAvailableCOMPorts().ToArray();
-            bool portExists = Array.Exists(availablePorts, port => port == targetPort);
-
-            if (!portExists)
+            try
             {
-                OnSerialPortDisconnected?.Invoke();
+                CheckPortStatus(port);
             }
-        }
-
-        public void Stop()
-        {
-            _watcher?.Stop();
-        }
-        public static List<string> GetAvailableCOMPorts()
-        {
-            var comPorts = new List<string>();
-            using (var searcher = new ManagementObjectSearcher(
-                "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%(COM%)%'"))
+            catch
             {
-                foreach (var obj in searcher.Get())
+            }
+        });
+    }
+
+    public void SetDisconnectedAction(Action action)
+    {
+        OnSerialPortDisconnected = action;
+    }
+
+    private void CheckPortStatus(string targetPort)
+    {
+        var availablePorts = GetAvailableCOMPorts();
+        bool portExists = availablePorts.Exists(p => string.Equals(p, targetPort, StringComparison.OrdinalIgnoreCase));
+        if (!portExists)
+            OnSerialPortDisconnected?.Invoke();
+    }
+
+    public void Stop()
+    {
+        // 释放订阅与连接
+        _subscription?.Dispose();
+        _subscription = null;
+
+        _connection?.Dispose();
+        _connection = null;
+    }
+
+    public static List<string> GetAvailableCOMPorts()
+    {
+        var comPorts = new List<string>();
+        using (var conn = new WmiConnection())
+        {
+            // 与你原来查询相同的 WQL
+            foreach (var obj in conn.CreateQuery("SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%(COM%)%'"))
+            {
+                // 获取 Name 字段，例如 "USB-SERIAL CH340 (COM3)"
+                string? name = obj.GetPropertyValue<string>("Name");
+                if (!string.IsNullOrEmpty(name))
                 {
-                    string? name = obj["Name"] as string;
-                    if (name != null)
+                    int start = name.IndexOf("(COM", StringComparison.OrdinalIgnoreCase);
+                    if (start >= 0)
                     {
-                        int start = name.IndexOf("(COM") + 1;
-                        int end = name.IndexOf(')', start);
-                        if (start > 3 && end > start)
+                        int left = start + 1; // 原代码是 +1 保持一致
+                        int end = name.IndexOf(')', left);
+                        if (end > left)
                         {
-                            string str = name.Substring(start, end - start);
-                            comPorts.Add(str);
+                            string port = name.Substring(left, end - left);
+                            comPorts.Add(port);
                         }
                     }
                 }
             }
-            return comPorts;
         }
+        return comPorts;
+    }
 
+    public void Dispose()
+    {
+        Stop();
     }
 }

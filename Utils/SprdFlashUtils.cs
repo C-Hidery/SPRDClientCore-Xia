@@ -114,9 +114,9 @@ namespace SPRDClientCore.Utils
             t?.Invoke($"设备当前使用{slot}；目标分区: {trustosName}, {smlName}");
             if (CheckPartitionExist(trustosName) && CheckPartitionExist(smlName))
             {
-                MemoryStream trustos = new();
-                MemoryStream sml = new();
-                MemoryStream bypass = new();
+                using MemoryStream trustos = new();
+                using MemoryStream sml = new();
+                using MemoryStream bypass = new();
                 await ReadPartitionCustomizeAsync(trustos, trustosName, GetPartitionSize(trustosName), token);
                 await ReadPartitionCustomizeAsync(sml, smlName, GetPartitionSize(smlName), token);
                 TrustosAvbPatcher patcher = new(trustos);

@@ -2,10 +2,11 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Ports;
-using System.Management;
 using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
+using WmiLight;
 
 namespace SPRDClientCore.Protocol
 {
@@ -132,21 +133,24 @@ namespace SPRDClientCore.Protocol
         public static List<string> FindAllPorts(string usbIdentifier)
         {
             var ports = new List<string>();
-            using (var searcher = new ManagementObjectSearcher(
-                "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%(COM%)%'"))
+            using (var conn = new WmiConnection())
             {
-                foreach (var obj in searcher.Get())
+                var query = "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%(COM%)%'";
+                foreach (var obj in conn.CreateQuery(query))
                 {
-                    string? name = obj["Name"] as string;
-                    if (name != null && name.ToLower().Contains(usbIdentifier.ToLower()))
+                    string? name = obj.GetPropertyValue<string>("Name");
+                    if (string.IsNullOrEmpty(name)) continue;
+                    if (name.IndexOf(usbIdentifier ?? string.Empty, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    var m = Regex.Match(name, @"\((COM[^\)]*)\)", RegexOptions.IgnoreCase);
+                    if (m.Success)
                     {
-                        int start = name.IndexOf("COM");
-                        int end = name.IndexOf(')', start);
-                        if (start > 3 && end > start)
-                        {
-                            string port = name.Substring(start, end - start);
-                            ports.Add(port);
-                        }
+                        ports.Add(m.Groups[1].Value);
+                        continue;
+                    }
+                    var m2 = Regex.Match(name, @"COM\d+", RegexOptions.IgnoreCase);
+                    if (m2.Success)
+                    {
+                        ports.Add(m2.Value);
                     }
                 }
             }
