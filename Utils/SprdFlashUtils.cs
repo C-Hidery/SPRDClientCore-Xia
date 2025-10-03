@@ -83,60 +83,74 @@ namespace SPRDClientCore.Utils
         {
             var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
             Log = null; UpdatePercentage = null; UpdateStatus = null;
-            if (!CheckPartitionExist("uboot_b"))
-            {
-                Log = t; UpdatePercentage = t1; UpdateStatus = t2;
-                return ActiveSlot.NotUsingVAB;
-            }
             byte[] buffer = new byte[32];
             using MemoryStream ms = new(buffer);
-            ReadPartitionCustomize(ms, "misc", 32, 0x800);
-            Log = t; UpdatePercentage = t1; UpdateStatus = t2;
+            try
+            {
+                if (!CheckPartitionExist("uboot_b"))
+                {
+                    Log = t; UpdatePercentage = t1; UpdateStatus = t2;
+                    return ActiveSlot.NotUsingVAB;
+                }
+                ReadPartitionCustomize(ms, "misc", 32, 0x800);
+            }
+            finally
+            {
+                Log = t; UpdatePercentage = t1; UpdateStatus = t2;
+            }
             return (buffer[12] is 0 or 0x6f) ? ActiveSlot.SlotA : ActiveSlot.SlotB;
         }
         public async Task DisableAvbAsync(CancellationToken token)
         {
             var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
             Log = null; UpdatePercentage = null; UpdateStatus = null;
-            if (!CheckPartitionExist("vbmeta"))
+            try
             {
-                Log?.Invoke("设备未使用AVB"); return;
+                if (!CheckPartitionExist("vbmeta"))
+                {
+                    Log?.Invoke("设备未使用AVB"); return;
+                }
+                var slot = GetActiveSlot();
+                string trustosName = slot switch
+                {
+                    ActiveSlot.SlotA => "trustos_a",
+                    ActiveSlot.SlotB => "trustos_b",
+                    _ => "trustos"
+                };
+                string smlName = slot switch
+                {
+                    ActiveSlot.SlotA => "sml_a",
+                    ActiveSlot.SlotB => "sml_b",
+                    _ => "sml"
+                };
+                t?.Invoke($"设备当前使用{slot}；目标分区: {trustosName}");
+                if (CheckPartitionExist(trustosName) && CheckPartitionExist(smlName))
+                {
+                    using (MemoryStream trustos = new())
+                    using (MemoryStream sml = new())
+                    using (MemoryStream bypass = new())
+                    {
+                        t?.Invoke("开始禁用avb");
+                        await ReadPartitionCustomizeAsync(trustos, trustosName, GetPartitionSize(trustosName), token);
+                        await ReadPartitionCustomizeAsync(sml, smlName, GetPartitionSize(smlName), token);
+                        TrustosAvbPatcher patcher = new(trustos);
+                        patcher.Log += t;
+                        patcher.PatchTrustosAvb();
+                        trustos.Position = 0; sml.Position = 0;
+                        BspOperator.GetBspBypassedStream(bypass, sml, trustos);
+                        await WritePartitionAsync(trustosName, bypass, token);
+                        t?.Invoke("avb已禁用");
+                    }
+                }
+                else
+                {
+                    t?.Invoke($"{trustosName}或{smlName}分区不存在");
+                }
             }
-            var slot = GetActiveSlot();
-            string trustosName = slot switch
+            finally
             {
-                ActiveSlot.SlotA => "trustos_a",
-                ActiveSlot.SlotB => "trustos_b",
-                _ => "trustos"
-            };
-            string smlName = slot switch
-            {
-                ActiveSlot.SlotA => "sml_a",
-                ActiveSlot.SlotB => "sml_b",
-                _ => "sml"
-            };
-            t?.Invoke($"设备当前使用{slot}；目标分区: {trustosName}, {smlName}");
-            if (CheckPartitionExist(trustosName) && CheckPartitionExist(smlName))
-            {
-                using MemoryStream trustos = new();
-                using MemoryStream sml = new();
-                using MemoryStream bypass = new();
-                await ReadPartitionCustomizeAsync(trustos, trustosName, GetPartitionSize(trustosName), token);
-                await ReadPartitionCustomizeAsync(sml, smlName, GetPartitionSize(smlName), token);
-                TrustosAvbPatcher patcher = new(trustos);
-                patcher.Log += t;
-                patcher.PatchTrustosAvb();
-                trustos.Position = 0; sml.Position = 0;
-                BspOperator.GetBspBypassedStream(bypass, sml, trustos);
-                t?.Invoke("bsp已绕过");
-                await WritePartitionAsync(trustosName, bypass, token);
-                t?.Invoke("avb已禁用");
+                Log = t; UpdatePercentage = t1; UpdateStatus = t2;
             }
-            else
-            {
-                t?.Invoke($"{trustosName}或{smlName}分区不存在");
-            }
-            Log = t; UpdatePercentage = t1; UpdateStatus = t2;
         }
         public void SetDmVerityStatus(bool status, List<Partition> partitions)
         {
