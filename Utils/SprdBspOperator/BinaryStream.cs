@@ -78,21 +78,65 @@ namespace SPRDClientCore.Utils.SprdBspOperator
             baseStream.Write(buffer.AsSpan(0, 8));
             baseStream.Position = origOff;
         }
-        public List<long> FindAllBytesSequences(byte[] pattern, byte wildcard = 0xCC)
+        public long FindFirstBytesSequence(byte[] pattern, bool searchDown = true , long endPosition = 0, byte wildcard = 0xCC)
         {
+            if (endPosition == 0)
+                endPosition = baseStream.Length;
+            if (pattern == null || pattern.Length == 0)
+                throw new ArgumentException("Pattern cannot be null or empty.");
+            long originalPos = baseStream.Position;
+            const int bufferSize = 512 * 1024;
+            byte[] buffer = new byte[bufferSize + pattern.Length - 1];
+            int bytesRead;
+            while (searchDown ? baseStream.Position < endPosition : baseStream.Position > endPosition)
+            {
+                bytesRead = baseStream.Read(buffer, 0, bufferSize);
+                int scanLength = bytesRead + pattern.Length - 1;
+                for (int i = 0; i < scanLength - pattern.Length + 1; i++)
+                {
+                    bool matched = true;
+                    for (int j = 0; j < pattern.Length; j++)
+                    {
+                        if (pattern[j] != wildcard && buffer[i + j] != pattern[j])
+                        {
+                            matched = false;
+                            break;
+                        }
+                    }
+                    if (matched)
+                    {
+                        long matchPos = baseStream.Position - bytesRead + i;
+                        baseStream.Position = originalPos;
+                        return matchPos;
+                    }
+                }
+                baseStream.Position = searchDown ? baseStream.Position : Math.Max(0, baseStream.Position - 2* bufferSize);
+                /* if (bytesRead == bufferSize)
+                 {
+                     Array.Copy(buffer, bufferSize, buffer, 0, pattern.Length - 1);
+                     bytesRead = pattern.Length - 1;
+                 }*/
+            }
+            baseStream.Position = originalPos;
+            return -1;
+        }
+        public List<long> FindAllBytesSequences(byte[] pattern, long endPosition = 0, byte wildcard = 0xCC)
+        {
+            if (endPosition == 0)
+                endPosition = baseStream.Length;
             if (pattern == null || pattern.Length == 0)
                 throw new ArgumentException("Pattern cannot be null or empty.");
 
             List<long> matches = new List<long>();
             long originalPos = baseStream.Position;
-            baseStream.Position = 0;
 
             const int bufferSize = 512 * 1024;
             byte[] buffer = new byte[bufferSize + pattern.Length - 1];
             int bytesRead;
 
-            while ((bytesRead = baseStream.Read(buffer, 0, bufferSize)) > 0)
+            while (baseStream.Position < endPosition)
             {
+                bytesRead = baseStream.Read(buffer, 0, bufferSize);
                 int scanLength = bytesRead + pattern.Length - 1;
                 for (int i = 0; i < scanLength - pattern.Length + 1; i++)
                 {
@@ -111,11 +155,11 @@ namespace SPRDClientCore.Utils.SprdBspOperator
                     }
                 }
 
-                if (bytesRead == bufferSize)
+/*                if (bytesRead == bufferSize)
                 {
                     Array.Copy(buffer, bufferSize, buffer, 0, pattern.Length - 1);
                     bytesRead = pattern.Length - 1;
-                }
+                }*/
             }
 
             baseStream.Position = originalPos;

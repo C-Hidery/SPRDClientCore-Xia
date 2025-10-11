@@ -106,11 +106,11 @@ namespace SPRDClientCore.Utils
             Log = null; UpdatePercentage = null; UpdateStatus = null;
             try
             {
-                if (!CheckPartitionExist("vbmeta"))
-                {
-                    Log?.Invoke("设备未使用AVB"); return;
-                }
                 var slot = GetActiveSlot();
+                if (!(CheckPartitionExist("vbmeta") || CheckPartitionExist("vbmeta_b")))
+                {
+                    t?.Invoke("设备未使用AVB"); return;
+                }
                 string trustosName = slot switch
                 {
                     ActiveSlot.SlotA => "trustos_a",

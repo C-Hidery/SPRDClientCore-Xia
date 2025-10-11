@@ -24,26 +24,51 @@
                 0xff,0xcc,0xcc,0x91,//add sp,sp,??
                 0xc0,0x03,0x5f,0xd6 //ret
             };
+        private static readonly byte[] stpCommand = {
+            0xfd, 0x7b, 0xcc, 0xa9
+        };
+        private static readonly byte[] blCommand = {
+            0x00, 0x94
+        };
+        private static readonly byte[] cbzCommand ={
+            0x00, 0xb4
+        };
         public event Action<string>? Log;
         public void PatchTrustosAvb()
         {
+            trustosStream.Position = 0;
             var temp = trustosStream.FindAllBytesSequences(bytesOnMostDevices);
-            var temp1 = trustosStream.FindAllBytesSequences(bytesOnNewDevices);
-            Log?.Invoke($"Found [{temp.Count}] items for old method byteSecs.");
-            Log?.Invoke($"Found [{temp1.Count}] items for new method byteSecs.");
-            foreach (var item in temp)
+            temp.AddRange(trustosStream.FindAllBytesSequences(bytesOnNewDevices));
+            temp.Sort();
+
+            if (temp.Count >= 3)
             {
-                trustosStream.Position = item;
+                long loadVbmetaFuncAddr = 0;
+                long avbSlotVerifyFuncAddr = 0;
+                long maxDiff = long.MaxValue;
+                for (var i = 0; i < temp.Count - 1; i++)
+                {
+                    var diff = temp[i + 1] - temp[i];
+                    if (diff < maxDiff)
+                    {
+                        maxDiff = diff;
+                        loadVbmetaFuncAddr = temp[i];
+                        avbSlotVerifyFuncAddr = temp[i + 1];
+                    }
+                }
+                trustosStream.Position = loadVbmetaFuncAddr;
                 trustosStream.NowPosUint = 0b1010010100000000000000000000000;
-                Log?.Invoke($"Patched [mov w0,??] to [mov w0,#0] at 0x{item:X} for old method.");
-            }
-            foreach (var item in temp1)
-            {
-                trustosStream.Position = item;
+                Log?.Invoke($"[TrustosAvbPatcher] Patched load_and_verify_vbmeta() function at 0x{loadVbmetaFuncAddr:X}.");
+                trustosStream.Position = avbSlotVerifyFuncAddr;
                 trustosStream.NowPosUint = 0b1010010100000000000000000000000;
-                Log?.Invoke($"Patched [mov w0,w20] to [mov w0,#0] at 0x{item:X} for new method.");
+                Log?.Invoke($"[TrustosAvbPatcher] Patched avb_slot_verify() function at 0x{avbSlotVerifyFuncAddr:X}.");
             }
-            Log?.Invoke($"Patched trustos for {temp.Count + temp1.Count} functions.");
+            else foreach (var addr in temp)
+                {
+                    trustosStream.Position = addr;
+                    trustosStream.NowPosUint = 0b1010010100000000000000000000000;
+                    Log?.Invoke($"[TrustosAvbPatcher] Patched unknown function at 0x{addr:X}.");
+                }
         }
     }
 }
