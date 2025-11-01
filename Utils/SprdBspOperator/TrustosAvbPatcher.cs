@@ -49,7 +49,7 @@
                 for (var i = 0; i < temp.Count - 1; i++)
                 {
                     var diff = temp[i + 1] - temp[i];
-                    if (diff < maxDiff)
+                    if (diff < maxDiff && diff > 0x1000)
                     {
                         maxDiff = diff;
                         loadVbmetaFuncAddr = temp[i];
@@ -67,7 +67,7 @@
                 {
                     trustosStream.Position = addr;
                     trustosStream.NowPosUint = 0b1010010100000000000000000000000;
-                    Log?.Invoke($"[TrustosAvbPatcher] Patched unknown function at 0x{addr:X}.");
+                    Log?.Invoke($"[TrustosAvbPatcher] Patched function at 0x{addr:X}.");
                 }
         }
     }

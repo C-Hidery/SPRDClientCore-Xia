@@ -21,7 +21,7 @@ namespace SPRDClientCore.Utils
         public event Action<string>? Log;
         public event Action<int>? UpdatePercentage;
         public event Action<string>? UpdateStatus;
-        public ushort PerBlockSize { get; set; } = 0xfe00;
+        public ushort PerBlockSize { get; set; } = 0xf800;
         public int Timeout { get => handler.Timeout; set => handler.Timeout = value; }
         public double Percentage { get; set; } = 100d;
         public bool Verbose { get => handler.Verbose; set => handler.Verbose = value; }
@@ -128,11 +128,13 @@ namespace SPRDClientCore.Utils
                 {
                     using (MemoryStream trustos = new())
                     using (MemoryStream sml = new())
+                    using (FileStream trustosBackup = File.Create("trustos-backup.img"))
                     using (MemoryStream bypass = new())
                     {
                         t?.Invoke("开始禁用avb");
                         await ReadPartitionCustomizeAsync(trustos, trustosName, GetPartitionSize(trustosName), token);
                         await ReadPartitionCustomizeAsync(sml, smlName, GetPartitionSize(smlName), token);
+                        trustos.CopyTo(trustosBackup);
                         TrustosAvbPatcher patcher = new(trustos);
                         patcher.Log += t;
                         patcher.PatchTrustosAvb();
@@ -968,10 +970,9 @@ namespace SPRDClientCore.Utils
                         ReadPartitionCustomize(ms, "user_partition", 32 * 1024);
                         if (ms != null)
                         {
-                            EfiTableUtils efiTableUtils = new EfiTableUtils();
-                            var tmp = efiTableUtils.GetPartitions(ms);
-                            tmp.partitions.Insert(0, new Partition() { Name = "splloader", Size = GetPartitionSize("splloader"), IndicesToMB = 20 });
-                            return (tmp.partitions, GetPartitionsMethod.ConvertExtTable);
+                            var tmp = GptConverter.ParseGptTable(ms, out var storageType);
+                            tmp.Insert(0, new Partition() { Name = "splloader", Size = GetPartitionSize("splloader"), IndicesToMB = 20 });
+                            return (tmp, GetPartitionsMethod.ConvertExtTable);
                         }
                         else
                         {
