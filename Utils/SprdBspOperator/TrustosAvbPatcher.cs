@@ -40,11 +40,12 @@
             var temp = trustosStream.FindAllBytesSequences(bytesOnMostDevices);
             temp.AddRange(trustosStream.FindAllBytesSequences(bytesOnNewDevices));
             temp.Sort();
+            long loadVbmetaFuncAddr = 0;
+            long avbSlotVerifyFuncAddr = 0;
 
             if (temp.Count >= 3)
             {
-                long loadVbmetaFuncAddr = 0;
-                long avbSlotVerifyFuncAddr = 0;
+
                 long maxDiff = long.MaxValue;
                 for (var i = 0; i < temp.Count - 1; i++)
                 {
@@ -56,19 +57,29 @@
                         avbSlotVerifyFuncAddr = temp[i + 1];
                     }
                 }
+
+            }
+            else if (temp.Count == 2)
+            {
+                loadVbmetaFuncAddr = temp[0];
+                avbSlotVerifyFuncAddr = temp[1];
+            }
+            else if (temp.Count == 1)
+            {
+                loadVbmetaFuncAddr = temp[0];
+            }
+            if (loadVbmetaFuncAddr != 0)
+            {
                 trustosStream.Position = loadVbmetaFuncAddr;
                 trustosStream.NowPosUint = 0b1010010100000000000000000000000;
                 Log?.Invoke($"[TrustosAvbPatcher] Patched load_and_verify_vbmeta() function at 0x{loadVbmetaFuncAddr:X}.");
+            }
+            if (avbSlotVerifyFuncAddr != 0)
+            {
                 trustosStream.Position = avbSlotVerifyFuncAddr;
                 trustosStream.NowPosUint = 0b1010010100000000000000000000000;
                 Log?.Invoke($"[TrustosAvbPatcher] Patched avb_slot_verify() function at 0x{avbSlotVerifyFuncAddr:X}.");
             }
-            else foreach (var addr in temp)
-                {
-                    trustosStream.Position = addr;
-                    trustosStream.NowPosUint = 0b1010010100000000000000000000000;
-                    Log?.Invoke($"[TrustosAvbPatcher] Patched function at 0x{addr:X}.");
-                }
         }
     }
 }
