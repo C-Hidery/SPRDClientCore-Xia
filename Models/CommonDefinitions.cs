@@ -41,6 +41,8 @@ namespace SPRDClientCore.Models
     {
         public string Name;
         public ulong Size;
+        /// <summary>分区起始偏移（字节）。仅 GPT 路径能拿到，其余路径为 0。</summary>
+        public ulong Start;
         public int IndicesToMB;
         public static string[] CommonPartitions { get; } = {
             "splloader","prodnv", "miscdata", "recovery", "misc", "trustos", "trustos_bak",

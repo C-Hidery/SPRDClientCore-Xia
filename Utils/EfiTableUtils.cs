@@ -88,7 +88,13 @@ namespace SPRDClientCore.Utils
                         name = Encoding.Unicode.GetString(entriesBuf, nameOffset, nameBytesLen).TrimEnd('\0');
                     }
 
-                    ptable.Add(new Partition() { Name = name, Size = lbaCount * realSectorSize, IndicesToMB = 20 });
+                    ptable.Add(new Partition()
+                    {
+                        Name = name,
+                        Size = lbaCount * realSectorSize,
+                        Start = startingLba * realSectorSize,
+                        IndicesToMB = 20
+                    });
                 }
 
                 Console.WriteLine("standard gpt table saved to pgpt.bin");
