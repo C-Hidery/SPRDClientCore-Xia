@@ -79,6 +79,29 @@ namespace SPRDClientCore.Utils
             }, 0x800);
             Log = t; UpdatePercentage = t1; UpdateStatus = t2;
         }
+        /// <summary>
+        /// 把整个流拷贝到目标，与当前 Position 无关。
+        /// 分区读完之后 Position 停在末尾，直接 CopyTo 只会得到 0 字节，
+        /// 这条曾经让「关闭 AVB」生成的备份是空文件（刷回去就变砖）。
+        /// </summary>
+        public static void CopyWholeStream(Stream source, Stream target)
+        {
+            if (source.Length == 0)
+                throw new IOException("读取分区得到 0 字节，未做任何修改，请检查分区大小与连接状态。");
+
+            long position = source.Position;
+            try
+            {
+                source.Position = 0;
+                source.CopyTo(target);
+                target.Flush();
+            }
+            finally
+            {
+                source.Position = position;
+            }
+        }
+
         public ActiveSlot GetActiveSlot()
         {
             var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
@@ -100,7 +123,7 @@ namespace SPRDClientCore.Utils
             }
             return (buffer[12] is 0 or 0x6f) ? ActiveSlot.SlotA : ActiveSlot.SlotB;
         }
-        public async Task DisableAvbAsync(CancellationToken token)
+        public async Task DisableAvbAsync(CancellationToken token, string backupPath = "trustos-backup.img")
         {
             var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
             Log = null; UpdatePercentage = null; UpdateStatus = null;
@@ -128,7 +151,7 @@ namespace SPRDClientCore.Utils
                 {
                     using (MemoryStream trustos = new())
                     using (MemoryStream sml = new())
-                    using (FileStream trustosBackup = File.Create("trustos-backup.img"))
+                    using (FileStream trustosBackup = File.Create(backupPath))
                     using (MemoryStream bypass = new())
                     {
                         t?.Invoke("开始禁用avb");
