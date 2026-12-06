@@ -1,9 +1,0 @@
-{
-  "profiles": {
-    "SPRDClientCore": {
-      "commandName": "Project",
-      "commandLineArgs": "--wait 300 --r",
-      "nativeDebugging": false
-    }
-  }
-}
