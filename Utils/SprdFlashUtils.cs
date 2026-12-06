@@ -29,6 +29,9 @@ namespace SPRDClientCore.Utils
         /// 否则「停止操作」要等整段重试跑完才生效。
         /// </summary>
         public CancellationToken CancelToken { get; set; } = CancellationToken.None;
+
+        /// <summary>最近一次 FDL2 握手返回的 DA Info（可能为 null，例如设备直接回 ACK）。</summary>
+        public DaInfo? LastDaInfo { get; private set; }
         public double Percentage { get; set; } = 100d;
         public bool Verbose { get => handler.Verbose; set => handler.Verbose = value; }
         public IProtocolHandler Handler { get => handler; }
@@ -1238,6 +1241,7 @@ namespace SPRDClientCore.Utils
                 DaInfo? daInfo = response.Type == BSL_REP_INCOMPATIBLE_PARTITION
                     ? GetDaInfo(response.Data)
                     : null;
+                LastDaInfo = daInfo;
                 if (daInfo is { } info)
                     Log?.Invoke($"DA Info：bDisableHDLC={info.bDisableHDLC}，bSupportRawData={info.bSupportRawData}，dwStorageType=0x{info.dwStorageType:X}");
 
