@@ -1,4 +1,4 @@
-﻿using SPRDClientCore.Utils.SprdBspOperator;
+using SPRDClientCore.Utils.SprdBspOperator;
 using System.Buffers.Binary;
 using System.ComponentModel.Design;
 using System.Diagnostics;
@@ -23,6 +23,12 @@ namespace SPRDClientCore.Utils
         public event Action<string>? UpdateStatus;
         public ushort PerBlockSize { get; set; } = 0xf800;
         public int Timeout { get => handler.Timeout; set => handler.Timeout = value; }
+
+        /// <summary>
+        /// 当前操作的取消令牌。握手重试、读数据重试都会检查它，
+        /// 否则「停止操作」要等整段重试跑完才生效。
+        /// </summary>
+        public CancellationToken CancelToken { get; set; } = CancellationToken.None;
         public double Percentage { get; set; } = 100d;
         public bool Verbose { get => handler.Verbose; set => handler.Verbose = value; }
         public IProtocolHandler Handler { get => handler; }
@@ -79,6 +85,29 @@ namespace SPRDClientCore.Utils
             }, 0x800);
             Log = t; UpdatePercentage = t1; UpdateStatus = t2;
         }
+        /// <summary>
+        /// 把整个流拷贝到目标，与当前 Position 无关。
+        /// 分区读完之后 Position 停在末尾，直接 CopyTo 只会得到 0 字节，
+        /// 这条曾经让「关闭 AVB」生成的备份是空文件（刷回去就变砖）。
+        /// </summary>
+        public static void CopyWholeStream(Stream source, Stream target)
+        {
+            if (source.Length == 0)
+                throw new IOException("读取分区得到 0 字节，未做任何修改，请检查分区大小与连接状态。");
+
+            long position = source.Position;
+            try
+            {
+                source.Position = 0;
+                source.CopyTo(target);
+                target.Flush();
+            }
+            finally
+            {
+                source.Position = position;
+            }
+        }
+
         public ActiveSlot GetActiveSlot()
         {
             var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
@@ -100,7 +129,7 @@ namespace SPRDClientCore.Utils
             }
             return (buffer[12] is 0 or 0x6f) ? ActiveSlot.SlotA : ActiveSlot.SlotB;
         }
-        public async Task DisableAvbAsync(CancellationToken token)
+        public async Task DisableAvbAsync(CancellationToken token, string backupPath = "trustos-backup.img")
         {
             var t = Log; var t1 = UpdatePercentage; var t2 = UpdateStatus;
             Log = null; UpdatePercentage = null; UpdateStatus = null;
@@ -128,13 +157,17 @@ namespace SPRDClientCore.Utils
                 {
                     using (MemoryStream trustos = new())
                     using (MemoryStream sml = new())
-                    using (FileStream trustosBackup = File.Create("trustos-backup.img"))
+                    using (FileStream trustosBackup = File.Create(backupPath))
                     using (MemoryStream bypass = new())
                     {
                         t?.Invoke("开始禁用avb");
                         await ReadPartitionCustomizeAsync(trustos, trustosName, GetPartitionSize(trustosName), token);
                         await ReadPartitionCustomizeAsync(sml, smlName, GetPartitionSize(smlName), token);
-                        trustos.CopyTo(trustosBackup);
+
+                        // 备份：ReadPartitionCustomizeAsync 读完不会复位 Position，
+                        // 直接 CopyTo 会从末尾开始拷贝，得到一个 0 字节的“备份”。
+                        CopyWholeStream(trustos, trustosBackup);
+                        t?.Invoke($"已备份 {trustosName}（{trustos.Length} 字节）");
                         TrustosAvbPatcher patcher = new(trustos);
                         patcher.Log += t;
                         patcher.PatchTrustosAvb();
@@ -169,30 +202,28 @@ namespace SPRDClientCore.Utils
             Packet packet;
             try
             {
-                packet = handler.SendPacketAndReceive(isReconnected ? BSL_CMD_CONNECT : BSL_CMD_CHECK_BAUD);
+                packet = ProbeDevice(isReconnected);
             }
-            catch (ResponseTimeoutReachedException)
+            finally
             {
-                if (!isReconnected)
-                {
-                    Log?.Invoke("尝试重新连接设备");
-                    packet = handler.SendPacketAndReceive(BSL_CMD_CONNECT);
-                }
-                else
-                {
-                    throw;
-                }
+                Timeout = origTimeout;
             }
             Log?.Invoke("尝试发送握手包");
-            Timeout = origTimeout;
             switch (packet.Type)
             {
                 default: throw new UnexpectedResponseException(packet.Type);
                 case BSL_REP_UNSUPPORTED_COMMAND:
                     Log?.Invoke("已与fdl2握手");
-                    handler.Transcode = false;
-                    handler.SendPacketAndReceive(BSL_CMD_DISABLE_TRANSCODE);
-                    Log?.Invoke("已尝试取消0x7d转码");
+                    // 与 native connect_brom 一致：先按当前（转码）格式发送，设备确认后才关闭转码。
+                    if (SendAndCheck(BSL_CMD_DISABLE_TRANSCODE))
+                    {
+                        handler.Transcode = false;
+                        Log?.Invoke("已取消 0x7d 转码");
+                    }
+                    else
+                    {
+                        Log?.Invoke("设备未确认取消 0x7d 转码，保持转码模式");
+                    }
                     return (Stages.Sprd3, Stages.Fdl2);
                 case BSL_REP_VERIFY_ERROR:
                     Log?.Invoke("验证失败");
@@ -211,6 +242,35 @@ namespace SPRDClientCore.Utils
 
             }
             throw new ResponseTimeoutReachedException("响应超时");
+        }
+
+        /// <summary>
+        /// 与 native connect_brom 一致的初始探测：BROM 用 CHECK_BAUD 探测，允许重试；
+        /// 多次无响应时才退回 CONNECT（用于设备已经运行 FDL1/FDL2、不响应 CHECK_BAUD 的情况）。
+        /// </summary>
+        private Packet ProbeDevice(bool isReconnected)
+        {
+            if (isReconnected) return handler.SendPacketAndReceive(BSL_CMD_CONNECT);
+
+            const int probeAttempts = 3;
+            for (int attempt = 0; attempt < probeAttempts; attempt++)
+            {
+                try
+                {
+                    return handler.SendPacketAndReceive(BSL_CMD_CHECK_BAUD);
+                }
+                catch (ResponseTimeoutReachedException)
+                {
+                    if (attempt < probeAttempts - 1)
+                    {
+                        Log?.Invoke($"CHECK_BAUD 第 {attempt + 1} 次无响应，重试");
+                        Thread.Sleep(200);
+                    }
+                }
+            }
+
+            Log?.Invoke("CHECK_BAUD 无响应，尝试直接发送 CONNECT");
+            return handler.SendPacketAndReceive(BSL_CMD_CONNECT);
         }
         [SupportedOSPlatform("windows")]
         public static SprdProtocolHandler ChangeDiagnosticMode(Action<string>? log = null, Action<string>? notify = null, MethodOfChangingDiagnostic mode = MethodOfChangingDiagnostic.CommonMode, ModeToChange modeTo = ModeToChange.DlDiagnostic)
@@ -339,20 +399,20 @@ namespace SPRDClientCore.Utils
             if (string.IsNullOrWhiteSpace(partName))
                 return false;
             var receiveType = handler.SendPacketAndReceive(BSL_CMD_READ_START, CreateSelectPartitionRequest(partName, 0x8)).Type;
-            if (receiveType == BSL_REP_ACK)
+            if (receiveType != BSL_REP_ACK)
             {
-                uint[] temp = { 0x8, 0 };
-                byte[] tempData = new byte[temp.Length * sizeof(uint)];
-                Buffer.BlockCopy(temp, 0, tempData, 0, tempData.Length);
-                receiveType = handler.SendPacketAndReceive(BSL_CMD_READ_MIDST, tempData).Type;
-                handler.SendPacketAndReceive(BSL_CMD_READ_END);
-                return receiveType == BSL_REP_READ_FLASH;
-            }
-            else
-            {
-                handler.SendPacketAndReceive(BSL_CMD_READ_END);
+                // 与 native check_partition 一致：READ_START 失败也要发 READ_END 复位读状态，
+                // 否则后续命令可能因为设备停留在“读模式”而失步。
+                try { handler.SendPacketAndReceive(BSL_CMD_READ_END); }
+                catch (ResponseTimeoutReachedException) { }
                 return false;
             }
+            uint[] temp = { 0x8, 0 };
+            byte[] tempData = new byte[temp.Length * sizeof(uint)];
+            Buffer.BlockCopy(temp, 0, tempData, 0, tempData.Length);
+            receiveType = handler.SendPacketAndReceive(BSL_CMD_READ_MIDST, tempData).Type;
+            handler.SendPacketAndReceive(BSL_CMD_READ_END);
+            return receiveType == BSL_REP_READ_FLASH;
         }
         private Task StartStatusMonitor(int intervalMs, ulong size, CancellationToken? cancellation = null)
         {
@@ -940,7 +1000,7 @@ namespace SPRDClientCore.Utils
             Log?.Invoke($"{partName}分区大小：{offset >> 20}MB");
             return offset;
         }
-        public (List<Partition> partitions, GetPartitionsMethod finalMethod) GetPartitionsAndStorageInfo(GetPartitionsMethod method = GetPartitionsMethod.ConvertExtTable, Action<string>? SpecifiedLog = null, Func<Task<bool>>? CheckConfirm = null)
+        public (List<Partition> partitions, GetPartitionsMethod finalMethod) GetPartitionsAndStorageInfo(GetPartitionsMethod method = GetPartitionsMethod.ConvertExtTable, Action<string>? SpecifiedLog = null, Func<Task<bool>>? CheckConfirm = null, CancellationToken token = default)
         {
             List<Partition> partList = new List<Partition>();
             if (CheckPartitionExist("ubipac"))
@@ -1022,6 +1082,7 @@ namespace SPRDClientCore.Utils
                     partList.Clear();
                     foreach (string partName in Partition.CommonPartitions)
                     {
+                        token.ThrowIfCancellationRequested();   // 兼容路径要逐个探测，可能很慢
                         if (CheckPartitionExist(partName))
                         {
                             partList.Add(new Partition { Name = partName, Size = GetPartitionSize(partName), IndicesToMB = 20 });
@@ -1075,11 +1136,14 @@ namespace SPRDClientCore.Utils
         public bool SendAndCheck(SprdCommand sendType, SprdCommand expectedType = BSL_REP_ACK)
         {
             Packet res = handler.SendPacketAndReceive(sendType);
-            if (res.Type == BSL_REP_VERIFY_ERROR)
-            {
-                handler.UseCrc = !handler.UseCrc;
-                res = handler.SendPacketAndReceive(sendType);
-            }
+            if (res.Type != BSL_REP_VERIFY_ERROR) return res.Type == expectedType;
+
+            // 设备校验失败时说明双方校验算法不一致，切换后重试一次。
+            // 如果切换后仍然校验失败，说明问题不在校验算法，必须回滚，否则后续所有包都会用错算法。
+            bool originalUseCrc = handler.UseCrc;
+            handler.UseCrc = !originalUseCrc;
+            res = handler.SendPacketAndReceive(sendType);
+            if (res.Type == BSL_REP_VERIFY_ERROR) handler.UseCrc = originalUseCrc;
             return res.Type == expectedType;
         }
         public DaInfo? ExecuteDataAndConnect(Stages stage, bool isAfterSendingExecAddr = false)
@@ -1088,23 +1152,206 @@ namespace SPRDClientCore.Utils
             {
                 default: throw new ArgumentException();
                 case Stages.Brom:
-                    if (!isAfterSendingExecAddr)
-                        SendAndCheck(BSL_CMD_EXEC_DATA);
-                    Log?.Invoke("已执行fdl1");
-                    handler.UseCrc = false;
-                    SendAndCheck(BSL_CMD_CHECK_BAUD);
-                    SendAndCheck(BSL_CMD_CONNECT);
-                    Log?.Invoke("已与fdl1握手");
-                    SendAndCheck(BSL_CMD_KEEP_CHARGE);
-                    Log?.Invoke("已尝试保持充电状态");
+                    // native execute_fdl1：若已单独发送 EXEC_ADDR/EXEC_ADDR2 载荷，则不再发送 EXEC_DATA。
+                    if (!isAfterSendingExecAddr && !SendAndCheck(BSL_CMD_EXEC_DATA))
+                        throw new SprdException("FDL1 未确认执行（BSL_CMD_EXEC_DATA）。");
+                    Log?.Invoke("已执行 fdl1");
+                    HandshakeFdl1();
                     return null;
                 case Stages.Fdl1:
-                    DaInfo temp = GetDaInfo(handler.SendPacketAndReceive(BSL_CMD_EXEC_DATA).Data);
-                    Log?.Invoke("已执行fdl2并握手");
-                    SendAndCheck(BSL_CMD_DISABLE_TRANSCODE);
-                    Log?.Invoke("已尝试取消0x7d转码");
+                    return ExecuteFdl2AndHandshake();
+            }
+        }
+
+        /// <summary>
+        /// native execute_fdl1 的收尾流程：清 CRC16 → 反复 CHECK_BAUD 直到收到 BSL_REP_VER → CONNECT → KEEP_CHARGE。
+        /// FDL1 刚执行完时设备需要时间启动，单次 CHECK_BAUD 很容易超时。
+        /// </summary>
+        public void HandshakeFdl1(int retries = 5, int retryDelayMs = 500)
+        {
+            handler.UseCrc = false;
+
+            // 除了次数，再加一道总时限：单次 CHECK_BAUD 的重试链本身可能耗掉几十秒，
+            // 之前一旦设备不再响应，界面就停在这一步且没有任何输出，看起来像卡死。
+            DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+            for (int attempt = 0; ; attempt++)
+            {
+                CancelToken.ThrowIfCancellationRequested();
+                Packet? response = null;
+                try
+                {
+                    response = handler.SendPacketAndReceive(BSL_CMD_CHECK_BAUD);
+                }
+                catch (ResponseTimeoutReachedException)
+                {
+                    // 与 native 一致：超时属于可重试情况
+                }
+
+                if (response?.Type == BSL_REP_VER)
+                {
+                    Log?.Invoke("FDL1 已响应 CHECK_BAUD");
+                    break;
+                }
+
+                string detail = response is { } packet ? $"返回 {packet.Type}" : "超时";
+                Log?.Invoke($"FDL1 第 {attempt + 1}/{retries} 次 CHECK_BAUD 无响应（{detail}）");
+
+                if (attempt >= retries - 1 || DateTime.UtcNow > deadline)
+                    throw new ResponseTimeoutReachedException(
+                        $"FDL1 握手失败：{retries} 次 CHECK_BAUD 均未收到版本响应。设备可能未真正启动 FDL1，或已在 reset 后重新枚举。");
+
+                if (CancelToken.CanBeCanceled)
+                {
+                    if (CancelToken.WaitHandle.WaitOne(retryDelayMs)) CancelToken.ThrowIfCancellationRequested();
+                }
+                else
+                {
+                    Thread.Sleep(retryDelayMs);
+                }
+            }
+
+            if (!SendAndCheck(BSL_CMD_CONNECT))
+                throw new SprdException("FDL1 未确认 CONNECT。");
+            Log?.Invoke("已与 fdl1 握手");
+            if (!SendAndCheck(BSL_CMD_KEEP_CHARGE))
+                Log?.Invoke("设备不支持 KEEP_CHARGE，忽略");
+            else
+                Log?.Invoke("已尝试保持充电状态");
+        }
+
+        /// <summary>
+        /// native execute_fdl2_or_payload：发送 EXEC_DATA 并等待最多 15 秒；
+        /// 设备可能回 ACK，也可能回 BSL_REP_INCOMPATIBLE_PARTITION（载荷即 DA Info）。
+        /// 只有在设备确认后才关闭 0x7D 转码，否则会与设备帧格式不一致导致后续命令全部失步。
+        /// </summary>
+        public DaInfo? ExecuteFdl2AndHandshake(int timeoutMs = 15000)
+        {
+            CancelToken.ThrowIfCancellationRequested();
+            int originTimeout = Timeout;
+            Timeout = Math.Max(originTimeout, timeoutMs);
+            try
+            {
+                Packet response = handler.SendPacketAndReceive(BSL_CMD_EXEC_DATA);
+                if (response.Type != BSL_REP_ACK && response.Type != BSL_REP_INCOMPATIBLE_PARTITION)
+                    throw new UnexpectedResponseException(response.Type);
+
+                DaInfo? daInfo = response.Type == BSL_REP_INCOMPATIBLE_PARTITION
+                    ? GetDaInfo(response.Data)
+                    : null;
+                if (daInfo is { } info)
+                    Log?.Invoke($"DA Info：bDisableHDLC={info.bDisableHDLC}，bSupportRawData={info.bSupportRawData}，dwStorageType=0x{info.dwStorageType:X}");
+
+                // 尽量关闭转码以提升传输效率，但必须以设备确认为准。
+                if (SendAndCheck(BSL_CMD_DISABLE_TRANSCODE))
+                {
                     handler.Transcode = false;
-                    return temp;
+                    Log?.Invoke("已关闭 0x7D 转码");
+                }
+                else
+                {
+                    Log?.Invoke("设备未确认关闭 0x7D 转码，保持转码模式");
+                }
+
+                Log?.Invoke("已执行 fdl2 并握手");
+                return daInfo;
+            }
+            finally
+            {
+                Timeout = originTimeout;
+            }
+        }
+
+        /// <summary>
+        /// native execute_fdl1 的 EXEC_ADDR2 分支：FDL1 与 EXEC 载荷之间用 MIDST_DATA 填充 gap。
+        /// START_DATA 只声明 FDL1 自身长度，gap 与 EXEC 都以 MIDST_DATA 顺序写入，最后由 EXEC_DATA 启动。
+        /// </summary>
+        public void SendFileWithExecGap(FileStream fdlFile, uint fdlAddress, FileStream execFile, uint execAddress, uint perBlockSize = 528)
+        {
+            long fdlLength = fdlFile.Length;
+            long execLength = execFile.Length;
+            long endOfFdl = fdlAddress + fdlLength;
+            if (execAddress < endOfFdl)
+                throw new InvalidOperationException(
+                    $"EXEC_ADDR2 地址 0x{execAddress:X8} 小于 FDL1 结束地址 0x{endOfFdl:X8}，无法填充 gap。");
+
+            SendFile(fdlFile, fdlAddress, perBlockSize, sendEndData: false);
+
+            long gap = execAddress - endOfFdl;
+            if (gap > 0)
+            {
+                var filler = new byte[perBlockSize];
+                long remaining = gap;
+                while (remaining > 0)
+                {
+                    int chunk = (int)Math.Min(remaining, perBlockSize);
+                    Packet ack = handler.SendPacketAndReceive(BSL_CMD_MIDST_DATA, filler.AsMemory(0, chunk));
+                    if (ack.Type != BSL_REP_ACK) throw new UnexpectedResponseException(ack.Type);
+                    remaining -= chunk;
+                }
+                Log?.Invoke($"已填充 FDL1 与 EXEC_ADDR2 之间的 {gap} 字节 gap");
+            }
+
+            if (execLength <= 0) throw new InvalidOperationException("EXEC_ADDR2 文件为空。");
+            var execData = new byte[execLength];
+            execFile.Position = 0;
+            execFile.ReadExactly(execData, 0, execData.Length);
+            Packet execAck = handler.SendPacketAndReceive(BSL_CMD_MIDST_DATA, execData);
+            if (execAck.Type != BSL_REP_ACK) throw new UnexpectedResponseException(execAck.Type);
+            Log?.Invoke($"已发送 EXEC_ADDR2 载荷 {execLength} 字节");
+        }
+
+        /// <summary>
+        /// miscdata 中记录 BL 解锁状态的区域（对照 tomking062 的 unlock.bat：
+        /// `read_part miscdata 8192 64`，64 字节全 0 表示未解锁）。
+        /// </summary>
+        public const int UnlockStateOffset = 8192;
+        public const int UnlockStateLength = 64;
+
+        /// <summary>
+        /// 读取 Bootloader 解锁状态。
+        /// 返回 raw 便于界面/日志展示，description 是给用户看的一句话。
+        /// </summary>
+        public (bool unlocked, string description, byte[] raw) ReadBootloaderUnlockState()
+        {
+            using var buffer = new MemoryStream();
+            ReadPartitionCustomize(buffer, "miscdata", UnlockStateLength, UnlockStateOffset);
+            byte[] raw = buffer.ToArray();
+
+            if (raw.Length < UnlockStateLength)
+                return (false, $"未能读取 miscdata（只读到 {raw.Length} 字节），设备可能不支持该检查。", raw);
+
+            bool allZero = true;
+            foreach (byte b in raw)
+                if (b != 0) { allZero = false; break; }
+
+            if (allZero)
+                return (false, "未解锁（miscdata 全 0）", raw);
+
+            // 已解锁时：前 32 字节是标识字符串，后面 16+16 字节是两组哈希
+            string id = Encoding.ASCII.GetString(raw, 0, 32).TrimEnd('\0', ' ');
+            string hash1 = Convert.ToHexString(raw, 32, 16);
+            string hash2 = Convert.ToHexString(raw, 48, 16);
+            string printable = new string(id.Where(c => !char.IsControl(c)).ToArray());
+            return (true, $"已解锁：{printable}（{hash1} / {hash2}）", raw);
+        }
+
+        /// <summary>
+        /// native erase_partition(name="all")：选择名为 erase_all、大小为 0xFFFFFFFF 的分区执行整片擦除。
+        /// </summary>
+        public void EraseAll(int timeoutMs = 100000)
+        {
+            int originTimeout = Timeout;
+            Timeout = Math.Max(originTimeout, timeoutMs);
+            try
+            {
+                Packet response = handler.SendPacketAndReceive(BSL_CMD_ERASE_FLASH, CreateSelectPartitionRequest("erase_all", 0xffffffff));
+                if (response.Type != BSL_REP_ACK)
+                    throw new UnexpectedResponseException(response.Type);
+                Log?.Invoke("已执行整片擦除");
+            }
+            finally
+            {
+                Timeout = originTimeout;
             }
         }
         public static DaInfo GetDaInfo(byte[] data)

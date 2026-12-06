@@ -1,11 +1,13 @@
-﻿namespace SPRDClientCore.Protocol.Encoders
+namespace SPRDClientCore.Protocol.Encoders
 {
     public class HdlcEncoder : IEncoder
     {
         private const byte HDLC_HEADER = 0x7E;
         private const byte HDLC_ESCAPE = 0x7D;
 
-        private byte[] buffer = new byte[0xffff];
+        // 转码最坏情况下每个字节都会膨胀成 2 字节（0x7E / 0x7D 被转义），
+        // 因此编码缓冲区必须按 payload 长度动态增长，不能固定 0xFFFF。
+        private byte[] buffer = new byte[0x10000];
         private byte[] headerBuffer = new byte[4];
         private byte[] footerBuffer = new byte[2];
         private ReadOnlyMemory<byte>[] buffers = new ReadOnlyMemory<byte>[3];
@@ -18,6 +20,14 @@
             buffers[2] = footerBuffer;
         }
 
+        private void EnsureCapacity(int required)
+        {
+            if (buffer.Length >= required) return;
+            int size = buffer.Length;
+            while (size < required) size *= 2;
+            buffer = new byte[size];
+        }
+
         public byte[] Encode(SprdCommand type, ReadOnlyMemory<byte> data, IChecksum checksum)
         {
             if (type == (SprdCommand)HDLC_HEADER)
@@ -26,6 +36,8 @@
             }
             buffers[1] = data;
             int nowPosition = 0;
+            // 帧结构：0x7E + 4 字节头 + data + 2 字节校验 + 0x7E；转码时长度最多翻倍。
+            EnsureCapacity(UseTranscode ? (data.Length + 6) * 2 + 2 : data.Length + 8);
             headerBuffer[0] = (byte)((ushort)type >> 8);
             headerBuffer[1] = (byte)((ushort)type & 0xFF);
             headerBuffer[2] = (byte)(data.Length >> 8);

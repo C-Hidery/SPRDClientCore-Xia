@@ -39,7 +39,7 @@
             var origPos = outputStream.Position;
             byte[] headerBuf = new byte[0x200];
 
-            origSignedStream.Read(headerBuf);
+            origSignedStream.ReadExactly(headerBuf);
             outputStream.Write(headerBuf);
             outputStream.Position -= 0x200;
 

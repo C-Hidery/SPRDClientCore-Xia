@@ -43,7 +43,7 @@ namespace SPRDClientCore.Protocol
         private IEncoder _encoder;
         private bool disposed = false;
         private byte[] lastPacket;
-        private SerialPort serialPort = new SerialPort();
+        private IProtocolTransport serialPort = new SerialProtocolTransport();
         private Crc16Checksum crcChecksum = Crc16Checksum.Instance;
         private SprdChecksum sprdChecksum = SprdChecksum.Instance;
         private const byte HDLC_HEADER = 0x7E;
@@ -66,8 +66,16 @@ namespace SPRDClientCore.Protocol
             _encoder = encoder;
             lastPacket = Array.Empty<byte>();
             Timeout = 1000;
-            serialPort.PortName = port;
-            serialPort.Open();
+            serialPort = new SerialProtocolTransport(port);
+        }
+        public SprdProtocolHandler(IProtocolTransport transport)
+        {
+            Verbose = true;
+            UseCrc = false;
+            _encoder = new HdlcEncoder();
+            lastPacket = Array.Empty<byte>();
+            serialPort = transport;
+            Timeout = 1000;
         }
         [SupportedOSPlatform("windows")]
         public static string FindComPort(string identifier = "SPRD U2S DIAG")
@@ -158,6 +166,7 @@ namespace SPRDClientCore.Protocol
         }
         public bool TryConnectChannel(string port)
         {
+            if (serialPort.IsOpen) return true;
             serialPort.PortName = port;
             serialPort.Open();
             return serialPort.IsOpen;
@@ -383,7 +392,7 @@ namespace SPRDClientCore.Protocol
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private Packet SendRetryRequest()
         {
-            if (disposed) Thread.Sleep(new TimeSpan(1, 0, 0, 0));
+            if (disposed) throw new ObjectDisposedException(nameof(SprdProtocolHandler), "会话已释放，无法继续收发数据。");
             serialPort.Write(lastPacket, 0, lastPacket.Length);
             return ReceivePacketInternal(rawPacketBuffer);
         }
@@ -478,7 +487,7 @@ namespace SPRDClientCore.Protocol
             SendPacketAndReceive(type, Array.Empty<byte>(), checksum);
         public Packet SendPacketAndReceive(SprdCommand type, ReadOnlyMemory<byte> data, IChecksum? checksum = null)
         {
-            if (disposed) Thread.Sleep(new TimeSpan(1, 0, 0, 0));
+            if (disposed) throw new ObjectDisposedException(nameof(SprdProtocolHandler), "会话已释放，无法继续收发数据。");
             if (checksum == null)
                 checksum = UseCrc ? crcChecksum : sprdChecksum;
             lastPacket = _encoder.Encode(type, data, checksum);
@@ -488,7 +497,7 @@ namespace SPRDClientCore.Protocol
         }
         public byte[] SendPacketAndReceiveBytes(SprdCommand type, ReadOnlyMemory<byte> data, IChecksum? checksum = null)
         {
-            if (disposed) Thread.Sleep(new TimeSpan(1, 0, 0, 0));
+            if (disposed) throw new ObjectDisposedException(nameof(SprdProtocolHandler), "会话已释放，无法继续收发数据。");
             if (checksum == null)
                 checksum = UseCrc ? crcChecksum : sprdChecksum;
             lastPacket = _encoder.Encode(type, data, checksum);
@@ -496,14 +505,14 @@ namespace SPRDClientCore.Protocol
         }
         public Packet SendBytesAndReceivePacket(byte[] Data)
         {
-            if (disposed) Thread.Sleep(new TimeSpan(1, 0, 0, 0));
+            if (disposed) throw new ObjectDisposedException(nameof(SprdProtocolHandler), "会话已释放，无法继续收发数据。");
             serialPort.Write(Data, 0, Data.Length);
             return ReceivePacket(rawPacketBuffer);
         }
         public byte[] SendBytesAndReceiveBytes(byte[] Data)
         {
             const int maxDataLength = 65535;
-            if (disposed) Thread.Sleep(new TimeSpan(1, 0, 0, 0));
+            if (disposed) throw new ObjectDisposedException(nameof(SprdProtocolHandler), "会话已释放，无法继续收发数据。");
             serialPort.Write(Data, 0, Data.Length);
             byte[] data = new byte[maxDataLength];
             int dataLength = serialPort.Read(data, 0, data.Length);
