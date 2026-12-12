@@ -246,51 +246,6 @@ public sealed class LibUsbProtocolTransport : IProtocolTransport
     public void Open() => throw new NotSupportedException("libusb 传输在创建时打开。");
 
     /// <summary>
-    /// 只枚举、不打开设备的在线判断。
-    /// 「句柄还开着但设备其实已经重启/拔掉」时，打开设备会失败（被自己占用），
-    /// 但枚举仍能准确看到 1782:4D00 是否还在总线上。
-    /// </summary>
-    public static bool IsUnisocDevicePresent()
-    {
-        if (!IsSupportedPlatform) return false;
-
-        try
-        {
-            if (LibUsbInit(out var context) != LibUsbSuccess) return false;
-            try
-            {
-                var count = LibUsbGetDeviceList(context, out var list);
-                if (count < 0) return false;
-
-                try
-                {
-                    for (var index = 0; index < count; index++)
-                    {
-                        var device = Marshal.ReadIntPtr(list, index * IntPtr.Size);
-                        if (device == IntPtr.Zero) continue;
-                        if (LibUsbGetDeviceDescriptor(device, out var descriptor) != 0) continue;
-                        if (descriptor.IdVendor == VendorId && descriptor.IdProduct == ProductId) return true;
-                    }
-                }
-                finally
-                {
-                    LibUsbFreeDeviceList(list, 1);
-                }
-            }
-            finally
-            {
-                LibUsbExit(context);
-            }
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-
-        return false;
-    }
-
-    /// <summary>
     /// 诊断用：列出 libusb 能看到的 SPRD USB 设备，并逐个尝试打开（不会 claim 接口）。
     /// 用于区分「设备不可见」与「设备可见但无权限/被占用」。
     /// </summary>
