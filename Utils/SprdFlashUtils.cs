@@ -571,6 +571,11 @@ namespace SPRDClientCore.Utils
 
             ushort blocksize = PerBlockSize;
             ulong dataLength = (ulong)data.Length;
+
+            // RD 的 StartData 会把长度向上取偶（if (llSize % 2) llSize++）。
+            // 奇数长度直接发，设备会在结束阶段返回 0xA2（BSL_WRITE_ERROR）。
+            if ((dataLength & 1) != 0) dataLength++;
+
             bool use64Mode = dataLength >> 32 != 0;
 
             var StatusMonitor = StartStatusMonitor(500, dataLength, token);
@@ -611,7 +616,18 @@ namespace SPRDClientCore.Utils
                         token.ThrowIfCancellationRequested();
                         ushort nowReadSize = (ushort)Math.Min(dataLength - i, blocksize);
                         byte[] block = new byte[nowReadSize];
-                        data.ReadExactly(block, 0, block.Length);
+
+                        // 长度取偶后可能比实际文件多 1 字节，读不满就用 0xFF 补齐，
+                        // 不能抛 EndOfStream。
+                        int filled = 0;
+                        while (filled < block.Length)
+                        {
+                            int read = data.Read(block, filled, block.Length - filled);
+                            if (read <= 0) break;
+                            filled += read;
+                        }
+                        if (filled < block.Length) Array.Fill(block, (byte)0xFF, filled, block.Length - filled);
+
                         await sendChannel.Writer.WriteAsync(new Packet(BSL_CMD_MIDST_DATA, block, checksum), token);
                         i += nowReadSize;
                     }
