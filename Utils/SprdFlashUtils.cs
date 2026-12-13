@@ -465,6 +465,7 @@ namespace SPRDClientCore.Utils
         {
             CancellationTokenSource cts = new CancellationTokenSource();
             byte[] buffer = new byte[0xffff];
+            bool completed = false;
             try
             {
                 if (partName.Contains("runtimenv"))
@@ -526,6 +527,7 @@ namespace SPRDClientCore.Utils
                     if (packet.Type != BSL_REP_ACK)
                         throw new UnexpectedResponseException(packet.Type);
 
+                    completed = true;
                     return;
                 }
                 ulong dataLength = (ulong)data.Length;
@@ -548,12 +550,16 @@ namespace SPRDClientCore.Utils
                 var __temp = handler.SendPacketAndReceive(BSL_CMD_END_DATA).Type;
                 if (__temp != BSL_REP_ACK)
                     throw new UnexpectedResponseException(__temp);
+
+                completed = true;
             }
             finally
             {
                 cts.Cancel();
                 data.Dispose();
-                Log?.Invoke($"{partName}分区写入完毕");
+                // 只有正常走完才报「写入完毕」；中途被设备拒绝时 finally 也会执行，
+                // 之前在这里无条件打印，导致日志里「写入完毕」和「写入失败」同时出现。
+                if (completed) Log?.Invoke($"{partName}分区写入完毕");
             }
         }
         public async Task WritePartitionAsync(string partName, Stream data, CancellationToken token)
@@ -572,6 +578,7 @@ namespace SPRDClientCore.Utils
             Channel<Packet> sendChannel = Channel.CreateBounded<Packet>(new BoundedChannelOptions(20) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
             Channel<Packet> receiveChannel = Channel.CreateUnbounded<Packet>();
 
+            bool completed = false;
             Stopwatch sw = new();
             sw.Start();
             try
@@ -626,6 +633,8 @@ namespace SPRDClientCore.Utils
                         break;
 
                 }
+
+                completed = true;
             }
             finally
             {
@@ -661,8 +670,11 @@ namespace SPRDClientCore.Utils
                     {
 
                     }
-                Log?.Invoke($"{partName}分区写入完毕");
-                Log?.Invoke($"耗时{sw.Elapsed:g}");
+                if (completed)
+                {
+                    Log?.Invoke($"{partName}分区写入完毕");
+                    Log?.Invoke($"耗时{sw.Elapsed:g}");
+                }
             }
         }
         public async Task WritePartitionWithoutVerifyAsync(string partName, List<Partition> partitions, Stream data, CancellationToken token)
